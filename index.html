@@ -6,6 +6,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Ledger">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="apple-touch-icon.png">
 <title>Ledger</title>
@@ -244,6 +246,8 @@
   }
   .goal-card .rm { background: none; border: none; color: var(--ink-faint); font-size: 12px; cursor: pointer; padding: 4px 0 0; }
   .goal-card .rm-row { display: flex; justify-content: space-between; }
+  .cat-rm-row { display: flex; gap: 14px; flex-shrink: 0; }
+  .cat-rm-row .rm { background: none; border: none; color: var(--ink-faint); font-size: 12px; cursor: pointer; padding: 0; }
 
   nav.tabs {
     position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 480px;
@@ -963,6 +967,7 @@
     });
     if (!state.settings.currency || state.settings.currency.length !== 3) state.settings.currency = 'SGD';
     if (!state.settings.cycleStartDay) state.settings.cycleStartDay = 1;
+    if (!Array.isArray(state.settings.hiddenDefaultCats)) state.settings.hiddenDefaultCats = [];
     if (!state.settings.theme) state.settings.theme = 'auto';
     state.goals.forEach(function(g) { if (typeof g.completed === 'undefined') g.completed = false; });
   }
@@ -1001,7 +1006,15 @@
 
   function populateCategorySelect(selectId, type) {
     var sel = document.getElementById(selectId);
-    var cats = type === 'out' ? EXPENSE_CATS.concat(Object.keys(state.budgets).filter(function(c) { return EXPENSE_CATS.indexOf(c) === -1; })) : INCOME_CATS;
+    var hidden = {};
+    (state.settings.hiddenDefaultCats || []).forEach(function(c) { hidden[c] = true; });
+    var cats;
+    if (type === 'out') {
+      cats = EXPENSE_CATS.filter(function(c) { return !hidden[c]; })
+        .concat(Object.keys(state.budgets).filter(function(c) { return EXPENSE_CATS.indexOf(c) === -1; }));
+    } else {
+      cats = INCOME_CATS.filter(function(c) { return !hidden[c]; });
+    }
     sel.innerHTML = cats.map(function(c) { return '<option value="' + c + '">' + escapeHtml(c) + '</option>'; }).join('');
   }
 
@@ -1509,17 +1522,19 @@
     var list = document.getElementById('budget-list');
     var cats = Object.keys(state.budgets);
     if (cats.length === 0) { list.innerHTML = '<div class="empty">No budgets set yet. Add a category above.</div>'; return; }
-    list.innerHTML = cats.map(function(cat, i) {
+    cats.sort(function(a, b) { return state.budgets[b] - state.budgets[a]; });
+    list.innerHTML = cats.map(function(cat) {
       var limit = state.budgets[cat];
       var spent = spentByCat[cat] || 0;
       var pct = limit > 0 ? Math.min(100, Math.round((spent / limit) * 100)) : 0;
       var over = spent > limit;
+      var safeCat = cat.replace(/'/g, "\\'");
       return '<div class="budget-item">' +
         '<div class="top"><span class="cat-name-wrap"><span class="cat-dot" style="background:' + colorForLabel(cat) + ';"></span><span class="cat-name">' + escapeHtml(cat) + '</span></span>' +
         '<span class="figures">' + fmt(spent) + ' spent</span></div>' +
         '<div class="bar-track"><div class="bar-fill' + (over ? ' over' : '') + '" style="width:' + pct + '%;"></div></div>' +
-        '<div class="edit-row budget-edit-row"><label>Monthly limit</label><input type="number" inputmode="decimal" step="0.01" min="0" value="' + limit + '" data-cat-index="' + i + '" onchange="updateBudgetLimit(' + i + ', this.value)"></div>' +
-        '<button class="rm" onclick="removeBudgetAt(' + i + ')">Remove</button></div>';
+        '<div class="edit-row budget-edit-row"><label>Monthly limit</label><input type="number" inputmode="decimal" step="0.01" min="0" value="' + limit + '" onchange="updateBudgetLimit(\'' + safeCat + '\', this.value)"></div>' +
+        '<button class="rm" onclick="removeBudgetAt(\'' + safeCat + '\')">Remove</button></div>';
     }).join('');
   }
 
@@ -1537,9 +1552,8 @@
     populateCategorySelect('recur-category', currentRecurType);
   }
 
-  async function updateBudgetLimit(index, newValue) {
-    var cat = Object.keys(state.budgets)[index];
-    if (!cat) return;
+  async function updateBudgetLimit(cat, newValue) {
+    if (!state.budgets.hasOwnProperty(cat)) return;
     var v = parseFloat(newValue);
     if (isNaN(v) || v < 0) { renderBudget(); return; }
     state.budgets[cat] = v;
@@ -1547,9 +1561,8 @@
     renderBudget();
   }
 
-  async function removeBudgetAt(index) {
-    var cat = Object.keys(state.budgets)[index];
-    if (!cat) return;
+  async function removeBudgetAt(cat) {
+    if (!state.budgets.hasOwnProperty(cat)) return;
     delete state.budgets[cat];
     await saveBudgets();
     renderBudget();
@@ -1858,13 +1871,19 @@
   }
 
   function allKnownCategories() {
+    var hidden = {};
+    (state.settings.hiddenDefaultCats || []).forEach(function(c) { hidden[c] = true; });
     var set = {};
-    EXPENSE_CATS.forEach(function(c) { set[c] = true; });
-    INCOME_CATS.forEach(function(c) { set[c] = true; });
+    EXPENSE_CATS.forEach(function(c) { if (!hidden[c]) set[c] = true; });
+    INCOME_CATS.forEach(function(c) { if (!hidden[c]) set[c] = true; });
     Object.keys(state.budgets).forEach(function(c) { set[c] = true; });
     state.txns.forEach(function(t) { set[t.category] = true; });
     state.recurring.forEach(function(r) { set[r.category] = true; });
     return Object.keys(set).sort();
+  }
+
+  function isDefaultCategory(c) {
+    return EXPENSE_CATS.indexOf(c) !== -1 || INCOME_CATS.indexOf(c) !== -1;
   }
 
   function renderCategoryList() {
@@ -1874,11 +1893,41 @@
     var list = document.getElementById('category-list');
     list.innerHTML = cats.map(function(c) {
       var n = countByCat[c] || 0;
+      var safe = c.replace(/'/g, "\\'");
       return '<div class="ledger-row"><div class="row-main">' +
         '<span class="cat-dot" style="background:' + colorForLabel(c) + ';"></span>' +
         '<div class="meta"><p class="cat">' + escapeHtml(c) + '</p><p class="note-date">' + n + ' transaction' + (n === 1 ? '' : 's') + '</p></div>' +
-        '</div><button class="rm" onclick="renameCategoryPrompt(\'' + c.replace(/'/g, "\\'") + '\')">Rename</button></div>';
+        '</div><div class="rm-row cat-rm-row">' +
+        '<button class="rm" onclick="renameCategoryPrompt(\'' + safe + '\')">Rename</button>' +
+        '<button class="rm" onclick="deleteCategoryPrompt(\'' + safe + '\')">Delete</button>' +
+        '</div></div>';
     }).join('');
+  }
+
+  async function deleteCategoryPrompt(name) {
+    var n = 0;
+    state.txns.forEach(function(t) { if (t.category === name) n++; });
+    var msg = 'Delete category "' + name + '"?';
+    if (n > 0) {
+      msg += ' It is used in ' + n + ' transaction' + (n === 1 ? '' : 's') + ' — those will keep the "' + name + '" label, but it will no longer be offered when adding new transactions or budgets.';
+    }
+    if (state.budgets.hasOwnProperty(name)) {
+      msg += ' Its budget entry will be removed.';
+    }
+    if (!confirm(msg)) return;
+
+    if (isDefaultCategory(name)) {
+      if (!Array.isArray(state.settings.hiddenDefaultCats)) state.settings.hiddenDefaultCats = [];
+      if (state.settings.hiddenDefaultCats.indexOf(name) === -1) state.settings.hiddenDefaultCats.push(name);
+    }
+    var hadBudget = state.budgets.hasOwnProperty(name);
+    if (hadBudget) delete state.budgets[name];
+
+    await Promise.all([saveSettingsData(), hadBudget ? saveBudgets() : Promise.resolve()]);
+    renderCategoryList();
+    populateCategorySelect('txn-category', currentTxnType);
+    populateCategorySelect('recur-category', currentRecurType);
+    renderAll();
   }
 
   function openManageCategories() {
@@ -1935,7 +1984,7 @@
   async function resetAllData() {
     if (!confirm('This clears all transactions, budgets, goals, portfolios, and recurring items. This cannot be undone. Continue?')) return;
     state.txns = []; state.budgets = {}; state.goals = []; state.portfolios = []; state.recurring = []; state.netWorthHistory = [];
-    state.settings = { currency: 'SGD', startingNetWorth: 0, cycleStartDay: 1 };
+    state.settings = { currency: 'SGD', startingNetWorth: 0, cycleStartDay: 1, hiddenDefaultCats: [] };
     await Promise.all([saveTxns(), saveBudgets(), saveGoals(), savePortfolios(), saveRecurring(), saveNetWorthHistory(), saveSettingsData()]);
     var snap = dateStrToDate(cycleContaining(todayStr()).start);
     budgetMonth = new Date(snap);
